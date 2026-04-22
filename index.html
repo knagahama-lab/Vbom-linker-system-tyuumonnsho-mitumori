@@ -49,7 +49,6 @@
       box-shadow: 0 1px 3px rgba(0,0,0,0.05);
     }
 
-    /* テーブルのセル直編集用インラインスタイル */
     .cell-input {
       width: 100%;
       background: transparent;
@@ -59,17 +58,31 @@
       outline: none;
       transition: all 0.2s;
     }
-    .cell-input:hover {
-      background: #f9fafb;
-      border-color: #e5e7eb;
-    }
-    .cell-input:focus {
-      background: #ffffff;
-      border-color: #0066cc;
-      box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.1);
-    }
+    .cell-input:hover { background: #f9fafb; border-color: #e5e7eb; }
+    .cell-input:focus { background: #ffffff; border-color: #0066cc; box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.1); }
 
-    /* サジェスト用コンテナ */
+    .cell-select {
+      width: 100%;
+      background: transparent;
+      border: 1px solid transparent;
+      padding: 4px 6px;
+      border-radius: 6px;
+      outline: none;
+      transition: all 0.2s;
+      cursor: pointer;
+      appearance: none;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-align: center;
+    }
+    .cell-select:hover { background: #f3f4f6; }
+    .cell-select:focus { border-color: #0066cc; }
+
+    /* プルダウンカラー定義 */
+    .status-unlinked { color: #6b7280; background-color: #f3f4f6; border-color: #e5e7eb; }
+    .status-confirmed { color: #059669; background-color: #ecfdf5; border-color: #10b981; }
+    .status-pending { color: #d97706; background-color: #fffbeb; border-color: #f59e0b; }
+
     .suggest-container {
       position: absolute;
       z-index: 100;
@@ -83,20 +96,15 @@
       width: 350px;
     }
 
-    /* ステータスバッジ */
-    .badge-linked { background-color: #ecfdf5; color: #059669; border-color: #10b981; }
-    .badge-unlinked { background-color: #fff1f2; color: #e11d48; border-color: #f43f5e; }
-
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-thumb { background-color: rgba(0,0,0,0.15); border-radius: 4px; }
   </style>
 </head>
 <body class="p-4 md:p-8">
 
-  <!-- ローディング & トースト -->
   <div id="loadingOverlay" class="fixed inset-0 z-50 bg-white/60 backdrop-blur-sm flex flex-col items-center justify-center hidden">
     <span class="loading loading-spinner loading-lg text-apple-blue mb-4"></span>
-    <p class="text-sm font-semibold text-gray-600" id="loadingText">処理中...</p>
+    <p class="text-sm font-semibold text-gray-600" id="loadingText">クラウドと同期中...</p>
   </div>
 
   <div class="toast toast-bottom toast-center z-50">
@@ -106,44 +114,47 @@
     </div>
   </div>
 
-  <!-- トップナビゲーション -->
   <div class="flex justify-between items-center mb-6 max-w-6xl mx-auto">
     <div>
       <h1 class="text-2xl font-bold flex items-center gap-2">
-        <i class="ph ph-tree-structure text-apple-blue"></i>
-        BOM部品構成ジェネレータ
+        <i class="ph ph-database text-apple-blue"></i>
+        BOM データエディタ
       </h1>
-      <p class="text-sm text-gray-500 mt-1">注文書と過去見積書のシームレスな紐付け・一括管理</p>
+      <p class="text-sm text-gray-500 mt-1">完全編集モード：クラウドデータを呼び出して直接修正・同期保存</p>
     </div>
     <div class="flex gap-2">
       <button id="btnReload" class="btn btn-sm btn-ghost gap-1 shadow-sm bg-white">
         <i class="ph ph-arrows-clockwise"></i> マスタ更新
       </button>
       <button id="btnExportCsv" class="btn btn-sm bg-white border-gray-200 shadow-sm gap-1 hover:bg-gray-50">
-        <i class="ph ph-download-simple text-gray-600"></i> CSVエクスポート
+        <i class="ph ph-download-simple text-gray-600"></i> CSV出力
       </button>
       <button id="btnBulkSave" class="btn btn-sm bg-apple-blue text-white shadow-md border-none gap-1 hover:bg-blue-700 disabled:opacity-50">
-        <i class="ph ph-floppy-disk"></i> 一括保存
+        <i class="ph ph-cloud-arrow-up"></i> クラウド上書き保存
       </button>
     </div>
   </div>
 
-  <!-- メインレイアウト -->
   <div class="max-w-6xl mx-auto space-y-6">
     
-    <!-- 第1層: 案件サマリー & オーダーヘッダー -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       
-      <!-- オーダー入力 -->
-      <div class="md:col-span-1 glass-card p-5 rounded-2xl">
-        <h2 class="text-xs font-bold text-gray-400 tracking-wider mb-4 uppercase">Header (注文親)</h2>
-        <div class="form-control mb-3">
+      <!-- オーダー入力とデータ呼び出し -->
+      <div class="md:col-span-1 glass-card p-5 rounded-2xl flex flex-col">
+        <h2 class="text-xs font-bold text-gray-400 tracking-wider mb-2 uppercase">Header (注文特定)</h2>
+        <div class="flex-1 flex flex-col justify-end">
           <label class="label py-1"><span class="label-text font-semibold text-xs text-gray-600">注文書番号</span></label>
-          <input type="text" id="headerOrderNo" oninput="updateState()" placeholder="例: ORD-20260422" class="input input-bordered input-sm w-full bg-white/70" />
+          <div class="join w-full">
+            <input type="text" id="headerOrderNo" oninput="updateState()" placeholder="ORD-001..." class="input input-bordered input-sm join-item w-full bg-white/70" />
+            <button id="btnLoadData" class="btn btn-sm join-item bg-gray-100 hover:bg-gray-200 border-gray-300">
+              <i class="ph ph-cloud-arrow-down"></i> 読込
+            </button>
+          </div>
+          <p class="text-[10px] text-gray-400 mt-1 text-right">番号を入れて読込を押すとデータを展開</p>
         </div>
       </div>
 
-      <!-- リアルタイムKPIパネル -->
+      <!-- KPIパネル -->
       <div class="md:col-span-2 glass-card p-5 rounded-2xl flex items-center justify-around">
         <div class="text-center">
           <p class="text-xs text-gray-500 font-medium mb-1">構成部品数</p>
@@ -151,8 +162,8 @@
         </div>
         <div class="w-px h-10 bg-gray-200"></div>
         <div class="text-center">
-          <p class="text-xs text-gray-500 font-medium mb-1">紐付け完了率</p>
-          <p class="text-2xl font-bold text-apple-blue"><span id="lblMatchRate">0</span><span class="text-sm font-normal ml-1">%</span></p>
+          <p class="text-xs text-gray-500 font-medium mb-1">ステータス「確定」数</p>
+          <p class="text-2xl font-bold text-green-600"><span id="lblConfirmedCount">0</span><span class="text-sm font-normal ml-1">点</span></p>
         </div>
         <div class="w-px h-10 bg-gray-200"></div>
         <div class="text-center">
@@ -162,28 +173,28 @@
       </div>
     </div>
 
-    <!-- 第2層: データグリッド (複数明細行) -->
+    <!-- データグリッド (SaaS風) -->
     <div class="glass-card p-6 rounded-2xl">
       <div class="flex justify-between items-end mb-4">
         <h2 class="text-sm font-bold text-gray-600 flex items-center gap-2">
-          <i class="ph ph-list-dashes"></i> Component Details (子部品)
+          <i class="ph ph-table"></i> Data Grid (マスター完全編集)
         </h2>
         <button id="btnAddRow" class="btn btn-sm btn-ghost bg-blue-50 text-blue-600 hover:bg-blue-100 gap-1 rounded-lg border-blue-200">
-          <i class="ph ph-plus-circle"></i> 明細行を追加
+          <i class="ph ph-plus-circle"></i> 行追加
         </button>
       </div>
 
-      <div class="table-container pb-16">
+      <div class="table-container pb-24">
         <table class="table table-sm w-full">
           <thead>
             <tr class="bg-gray-50 text-gray-500 text-xs border-b border-gray-200">
-              <th class="w-12 text-center">#</th>
-              <th class="w-2/12">品目コード</th>
-              <th class="w-4/12">品名 (検索キー)</th>
-              <th class="w-2/12 text-right">単価(円)</th>
-              <th class="w-2/12">見積No (紐付)</th>
-              <th class="w-24 text-center">ステータス</th>
-              <th class="w-12 text-center">操作</th>
+              <th class="w-10 text-center">#</th>
+              <th class="w-[12%]">品目コード</th>
+              <th class="w-[28%]">品名 (検索キー)</th>
+              <th class="w-[12%] text-right">単価(円)</th>
+              <th class="w-[12%]">見積No (紐付先)</th>
+              <th class="w-[12%] text-center">ステータス ▾</th>
+              <th class="w-12 text-center">削除</th>
             </tr>
           </thead>
           <tbody id="gridBody">
@@ -194,7 +205,6 @@
     </div>
   </div>
 
-  <!-- フローティングサジェストの実体 (DOM内で1つだけ作って移動させるアプローチ) -->
   <div id="globalSuggestBox" class="suggest-container hidden">
     <ul id="globalSuggestList" class="py-1"></ul>
   </div>

@@ -1,20 +1,26 @@
 <script>
 // ==========================================
-// フロントエンド・ロジック (Standalone BOM Linker - Pro)
+// フロントエンド・ロジック (Standalone BOM Linker - Pro CRUD)
 // ==========================================
 
 const State = {
   quoteData: [],
   fuseIndex: null,
   activeSuggestRowIndex: null,
-  
-  // Header と Body(rows) の構造
   orderNo: '',
   rows: []
 };
 
+// ステータスの選択肢定義
+const STATUS_OPTIONS = [
+  { val: '未紐付け', class: 'status-unlinked' },
+  { val: '確認中', class: 'status-pending' },
+  { val: '見積中', class: 'status-pending' },
+  { val: '確定', class: 'status-confirmed' },
+  { val: '保留', class: 'status-unlinked' }
+];
+
 window.addEventListener('DOMContentLoaded', async () => {
-  // 初期で1行追加
   addRow();
   renderGrid();
   updateMetrics();
@@ -27,64 +33,97 @@ window.addEventListener('DOMContentLoaded', async () => {
 // ==========================================
 
 async function fetchData() {
-  const overlay = document.getElementById('loadingOverlay');
-  overlay.classList.remove('hidden');
-  
+  setLoading(true, 'マスタ同期中...');
   try {
     const response = await new Promise((resolve, reject) => {
-      google.script.run
-        .withSuccessHandler(resolve)
-        .withFailureHandler(reject)
-        .apiGetQuoteLinesForBom();
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).apiGetQuoteLinesForBom();
     });
-
     if (response && response.success) {
       State.quoteData = response.items;
       initFuse(State.quoteData);
       showToast('見積マスタの同期が完了しました', 'ph-check-circle', 'text-green-600');
     } else {
-      console.error("API Error: ", response.error);
-      alert("データの取得に失敗しました:\n" + (response.error || "不明なエラー"));
+      alert("マスタデータの取得に失敗しました:\n" + (response?.error || ""));
     }
-  } catch (error) {
-    console.error("Fetch Error:", error);
+  } catch (err) {
+    console.error("Fetch Error:", err);
   } finally {
-    overlay.classList.add('hidden');
+    setLoading(false);
   }
 }
 
 function initFuse(data) {
-  const options = {
-    keys: ['itemName', 'spec', 'quoteNo'],
-    threshold: 0.3,
-    minMatchCharLength: 2,
-    ignoreLocation: true
-  };
+  const options = { keys: ['itemName', 'spec', 'quoteNo'], threshold: 0.3, minMatchCharLength: 2, ignoreLocation: true };
   State.fuseIndex = new Fuse(data, options);
 }
 
 // ==========================================
-// 2. グリッド操作（行の追加・削除・描画）
+// 2. クラウドデータの呼び出し（新規追加機能）
+// ==========================================
+
+async function loadDataFromCloud() {
+  const orderNoInput = document.getElementById('headerOrderNo').value.trim();
+  if (!orderNoInput) {
+    alert("注文書番号を入力してから「読込」を押してください。");
+    return;
+  }
+
+  setLoading(true, 'クラウドデータ検索中...');
+  try {
+    const response = await new Promise((resolve, reject) => {
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).apiGetBomLinkByOrderNo(orderNoInput);
+    });
+
+    if (response && response.success) {
+      if (response.items.length === 0) {
+        showToast('ご指定の番号のデータは見つかりませんでした（新規作成となります）', 'ph-info', 'text-blue-600');
+        // 無ければそのまま（あるいは空行に）
+      } else {
+        // State を復元
+        State.orderNo = orderNoInput;
+        State.rows = response.items.map((item, index) => ({
+          id: 'row_' + Date.now() + index,
+          itemCode: item.itemCode,
+          itemName: item.itemName,
+          unitPrice: item.unitPrice,
+          quoteNo: item.quoteNo,
+          rowStatus: item.rowStatus
+        }));
+        renderGrid();
+        updateMetrics();
+        showToast(`${response.items.length}件のデータをエディタに展開しました`, 'ph-database', 'text-apple-blue');
+      }
+    } else {
+      alert("読込エラー:\n" + (response?.error || ''));
+    }
+  } catch (err) {
+    console.error(err);
+    alert("通信エラーが発生しました。");
+  } finally {
+    setLoading(false);
+  }
+}
+
+// ==========================================
+// 3. グリッド操作（行の追加・削除・描画など編集系）
 // ==========================================
 
 function addRow() {
   State.rows.push({
-    id: 'row_' + Date.now() + Math.floor(Math.random() * 1000),
-    itemCode: '',
-    itemName: '',
-    unitPrice: '',
-    quoteNo: ''
+    id: 'row_' + Date.now() + Math.random(),
+    itemCode: '', itemName: '', unitPrice: '', quoteNo: '', rowStatus: '未紐付け'
   });
   renderGrid();
 }
 
 function removeRow(index) {
-  if (State.rows.length <= 1) return; // 最後の1行は消せない
+  if (State.rows.length <= 1) return;
   State.rows.splice(index, 1);
   renderGrid();
   updateMetrics();
 }
 
+// ユーザーが入力・変更するたびに呼ばれる
 function updateState() {
   State.orderNo = document.getElementById('headerOrderNo').value;
   
@@ -93,26 +132,41 @@ function updateState() {
     row.itemName = document.getElementById(`itemName_${i}`).value;
     row.unitPrice = document.getElementById(`unitPrice_${i}`).value;
     row.quoteNo = document.getElementById(`quoteNo_${i}`).value;
+    row.rowStatus = document.getElementById(`rowStatus_${i}`).value;
   });
   
-  renderGrid();  // バッジなどの再描画
+  // selectボックスの場合、背景色などが変わるため全体再描画する代わりに色クラスを当てる
+  renderSelectColors();
   updateMetrics();
+}
+
+function renderSelectColors() {
+  State.rows.forEach((row, i) => {
+    const sel = document.getElementById(`rowStatus_${i}`);
+    if (sel) {
+      // 既存のカラースタイルを消して新しいものを適用
+      sel.className = "cell-select border " + getStatusClass(sel.value);
+    }
+  });
+}
+
+function getStatusClass(val) {
+  const hit = STATUS_OPTIONS.find(o => o.val === val);
+  return hit ? hit.class : 'status-unlinked';
 }
 
 function updateMetrics() {
   const totalItems = State.rows.length;
-  let linkedItems = 0;
+  let confirmedItems = 0;
   let totalCost = 0;
 
   State.rows.forEach(r => {
-    if (r.quoteNo && r.quoteNo.trim() !== '') linkedItems++;
+    if (r.rowStatus === '確定') confirmedItems++;
     if (r.unitPrice) totalCost += Number(r.unitPrice);
   });
 
-  const rate = totalItems === 0 ? 0 : Math.round((linkedItems / totalItems) * 100);
-
   document.getElementById('lblTotalItems').innerText = totalItems;
-  document.getElementById('lblMatchRate').innerText = rate;
+  document.getElementById('lblConfirmedCount').innerText = confirmedItems;
   document.getElementById('lblTotalCost').innerText = totalCost.toLocaleString();
   
   const btnSave = document.getElementById('btnBulkSave');
@@ -128,17 +182,19 @@ function renderGrid() {
   tbody.innerHTML = '';
 
   State.rows.forEach((row, i) => {
-    const isLinked = row.quoteNo && row.quoteNo.trim() !== '';
-    const badgeClass = isLinked ? 'badge-linked' : 'badge-unlinked';
-    const badgeIcon = isLinked ? 'ph-link' : 'ph-link-break';
-    const badgeText = isLinked ? 'Matched' : 'Missing';
+    // Selectの中身構築
+    const selectHtml = STATUS_OPTIONS.map(opt => 
+      `<option value="${opt.val}" ${row.rowStatus === opt.val ? 'selected' : ''}>${opt.val}</option>`
+    ).join('');
+
+    const colorClass = getStatusClass(row.rowStatus);
 
     const tr = document.createElement('tr');
     tr.className = "hover:bg-gray-50/50 transition-colors group";
     tr.innerHTML = `
       <td class="text-center text-gray-400 text-xs">${i + 1}</td>
       <td>
-        <input type="text" id="itemCode_${i}" value="${row.itemCode}" placeholder="品番入力" class="cell-input" onchange="updateState()" />
+        <input type="text" id="itemCode_${i}" value="${row.itemCode}" placeholder="品番" class="cell-input" onchange="updateState()" />
       </td>
       <td class="relative">
         <input type="text" id="itemName_${i}" value="${row.itemName}" placeholder="品名(検索)" class="cell-input font-medium" 
@@ -151,9 +207,10 @@ function renderGrid() {
         <input type="text" id="quoteNo_${i}" value="${row.quoteNo}" placeholder="-" class="cell-input text-xs text-gray-500" onchange="updateState()" />
       </td>
       <td class="text-center">
-        <span class="badge badge-sm border ${badgeClass} text-[10px] gap-1 px-2 font-semibold">
-          <i class="ph ${badgeIcon}"></i> ${badgeText}
-        </span>
+        <!-- エディット可能なステータスプルダウン -->
+        <select id="rowStatus_${i}" class="cell-select border ${colorClass}" onchange="updateState()">
+          ${selectHtml}
+        </select>
       </td>
       <td class="text-center">
         <button onclick="removeRow(${i})" class="text-gray-300 hover:text-red-500 transition-colors p-1" title="削除">
@@ -166,7 +223,7 @@ function renderGrid() {
 }
 
 // ==========================================
-// 3. 行内インライン検索（サジェスト）処理
+// 4. サジェスト処理
 // ==========================================
 
 function handleRowSearch(rowIndex) {
@@ -182,7 +239,7 @@ function handleRowSearch(rowIndex) {
     return;
   }
   
-  const results = State.fuseIndex.search(query).slice(0, 8); // 上位8件
+  const results = State.fuseIndex.search(query).slice(0, 8);
   
   if (results.length === 0) {
     suggestBox.classList.add('hidden');
@@ -202,16 +259,13 @@ function handleRowSearch(rowIndex) {
       </div>
     `;
     
-    // サジェストを選択した瞬間、該当行の全セルを埋める
     li.onmousedown = (e) => {
-      // blurイベントより先に捕まえるためonmousedownを使用
       e.preventDefault();
       applySuggestion(rowIndex, item);
     };
     suggestList.appendChild(li);
   });
   
-  // inputの直下にフローティングボックスを配置
   const rect = inputEl.getBoundingClientRect();
   suggestBox.style.top = (rect.bottom + window.scrollY + 2) + 'px';
   suggestBox.style.left = (rect.left + window.scrollX) + 'px';
@@ -224,29 +278,30 @@ function applySuggestion(rowIndex, item) {
   document.getElementById(`itemName_${rowIndex}`).value = item.itemName;
   document.getElementById(`unitPrice_${rowIndex}`).value = item.unitPrice;
   document.getElementById(`quoteNo_${rowIndex}`).value = item.quoteNo;
+  // サジェストを選んだら自動的に「確認中」ステータスなどにするのが親切
+  document.getElementById(`rowStatus_${rowIndex}`).value = '確認中';
   document.getElementById('globalSuggestBox').classList.add('hidden');
-  updateState(); // ステートへ反映＆再描画
+  updateState(); 
 }
 
 function delayedHideSuggest() {
-  setTimeout(() => {
-    document.getElementById('globalSuggestBox').classList.add('hidden');
-  }, 150);
+  setTimeout(() => { document.getElementById('globalSuggestBox').classList.add('hidden'); }, 150);
 }
 
 // ==========================================
-// 4. アクション（保存＆CSVエクスポート）
+// 5. アクション（クラウド上書き保存＆出力）
 // ==========================================
 
 function setupEventListeners() {
   document.getElementById('btnAddRow').addEventListener('click', addRow);
   document.getElementById('btnReload').addEventListener('click', fetchData);
+  document.getElementById('btnLoadData').addEventListener('click', loadDataFromCloud);
   document.getElementById('btnBulkSave').addEventListener('click', saveBomBulk);
   document.getElementById('btnExportCsv').addEventListener('click', exportCSV);
 }
 
 async function saveBomBulk() {
-  updateState(); // 最新の入力値を確保
+  updateState(); 
   
   const payload = {
     orderNo: State.orderNo,
@@ -257,6 +312,10 @@ async function saveBomBulk() {
     alert("明細が入力されていません。");
     return;
   }
+
+  // 自動的に空行を除去して再描画（整理）
+  State.rows = payload.rows;
+  renderGrid();
 
   const btnSave = document.getElementById('btnBulkSave');
   btnSave.innerHTML = '<span class="loading loading-spinner loading-sm"></span> 保存中...';
@@ -272,25 +331,17 @@ async function saveBomBulk() {
 
     if (response && response.success) {
       showToast(response.message, 'ph-check-circle', 'text-green-600');
-      // 保存完了後、UIをリセット
-      document.getElementById('headerOrderNo').value = '';
-      State.rows = [];
-      addRow(); // 空行1つ
-      updateState();
     } else {
       alert("保存に失敗しました:\n" + (response.error || "不明なエラー"));
     }
   } catch (error) {
     alert("通信エラーが発生しました。");
   } finally {
-    btnSave.innerHTML = '<i class="ph ph-floppy-disk"></i> 一括保存';
-    updateMetrics(); // disabled判定含め再更新
+    btnSave.innerHTML = '<i class="ph ph-cloud-arrow-up"></i> クラウド上書き保存';
+    updateMetrics(); 
   }
 }
 
-// ==========================================
-// CSV エクスポート機能
-// ==========================================
 async function exportCSV() {
   const btn = document.getElementById('btnExportCsv');
   const originalText = btn.innerHTML;
@@ -299,23 +350,17 @@ async function exportCSV() {
 
   try {
     const response = await new Promise((resolve, reject) => {
-      google.script.run
-        .withSuccessHandler(resolve)
-        .withFailureHandler(reject)
-        .apiGetAllBomLinks();
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).apiGetAllBomLinks();
     });
 
     if (response && response.success) {
       const data = response.data;
       if (!data || data.length === 0) {
-        showToast('まだエクスポートするデータがありません', 'ph-info', 'text-blue-500');
+        showToast('エクスポートデータがありません', 'ph-info', 'text-blue-500');
         return;
       }
-
-      // ボム付きUTF-8の生成（Excelでの文字化け対策）
       const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
       const csvContent = data.map(e => e.map(cell => {
-          // ダブルクオートで囲む・エスケープ
           let str = String(cell).replace(/"/g, '""');
           return `"${str}"`;
       }).join(",")).join("\r\n");
@@ -325,7 +370,7 @@ async function exportCSV() {
       
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `bom_links_${Date.now()}.csv`);
+      link.setAttribute("download", `bom_db_${Date.now()}.csv`);
       link.style.visibility = 'hidden';
       document.body.appendChild(link);
       link.click();
@@ -336,24 +381,26 @@ async function exportCSV() {
       throw new Error(response.error);
     }
   } catch (err) {
-    alert("CSV出力でエラーが発生しました。\n" + err);
+    alert("エラー:\n" + err);
   } finally {
     btn.innerHTML = originalText;
     btn.removeAttribute('disabled');
   }
 }
 
-// ==========================================
-// トースト通知
-// ==========================================
+function setLoading(isLoading, text = "処理中...") {
+  const overlay = document.getElementById('loadingOverlay');
+  document.getElementById('loadingText').innerText = text;
+  if (isLoading) overlay.classList.remove('hidden');
+  else overlay.classList.add('hidden');
+}
+
 function showToast(message, iconClass, colorClass) {
   const toast = document.getElementById('toastAlert');
   document.getElementById('toastIcon').className = `ph ${iconClass} text-xl ${colorClass}`;
   document.getElementById('toastMessage').innerText = message;
-  
   toast.classList.remove('hidden');
   toast.classList.add('animate-bounce');
-  
   setTimeout(() => {
     toast.classList.add('hidden');
     toast.classList.remove('animate-bounce');
