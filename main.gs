@@ -1,6 +1,6 @@
 // ==========================================
 // ファイル: main.gs
-// 受注紐付けシステム (Standalone BOM Linker)
+// 受注紐付けシステム (Standalone BOM Linker - Pro)
 // ==========================================
 
 const APP_CONFIG = {
@@ -14,14 +14,11 @@ const APP_CONFIG = {
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile('index');
   return template.evaluate()
-    .setTitle('受注・見積紐付けシステム')
+    .setTitle('Professional BOM Linker')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-/**
- * 外部HTMLファイルを読み込むための関数
- */
 function include(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
 }
@@ -33,16 +30,16 @@ function apiGetQuoteLinesForBom() {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(APP_CONFIG.SHEET_QUOTE);
-    // フォールバック（色々な呼び方に対応）
+    // フォールバック
     if (!sheet) sheet = ss.getSheetByName('見積管理');
     if (!sheet) sheet = ss.getSheetByName('見積一覧');
+    if (!sheet) sheet = ss.getSheetByName('見積書体系');
     
     if (!sheet) return { success: false, error: '見積書のシートが見つかりません。設定を確認してください。', items: [] };
 
     var lastRow = sheet.getLastRow();
     if (lastRow <= 1) return { success: true, items: [] };
 
-    // 環境に依存しにくくするため、データ範囲全体を取得して動的に解釈する
     var data = sheet.getDataRange().getValues();
     var headers = data[0];
     var items = [];
@@ -52,6 +49,7 @@ function apiGetQuoteLinesForBom() {
         var obj = {};
         headers.forEach(function(h, idx) { obj[h] = row[idx]; });
         
+        // 品名またはコードで紐付けるので、必ずどちらかは拾う
         var quoteNo = obj['見積号'] || obj['見積書番号'] || obj['見積番号'] || row[1] || '';
         var itemName = obj['品名'] || row[6] || '';
         
@@ -62,6 +60,7 @@ function apiGetQuoteLinesForBom() {
             itemName: String(itemName),
             spec: String(obj['仕様'] || row[7] || ''),
             unitPrice: Number(obj['単価'] || row[10]) || 0
+            // 必要に応じて製品画像URLや仕入先も入れられる拡張構造
         });
     }
 
@@ -73,14 +72,18 @@ function apiGetQuoteLinesForBom() {
 }
 
 /**
- * 【API】紐付けデータの非同期保存処理
+ * 【API】紐付けデータの一括保存処理 (Bulk Insert)
  */
-function apiSaveBomLink(payload) {
+function apiSaveBomLinkBulk(payload) {
   try {
+    if (!payload || !payload.rows || payload.rows.length === 0) {
+      return { success: false, error: '保存するデータがありません' };
+    }
+
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(APP_CONFIG.SHEET_TARGET);
     
-    // ノーコード環境用に、シートが無ければ自動生成
+    // シートが無ければ自動生成
     if (!sheet) {
       sheet = ss.insertSheet(APP_CONFIG.SHEET_TARGET);
       var headers = ['注文書番号', '品目コード', '品名', '単価', '紐付け見積No.', '登録日時'];
@@ -90,20 +93,52 @@ function apiSaveBomLink(payload) {
       sheet.setFrozenRows(1);
     }
     
-    var rowData = [
-      payload.orderNo || '',
-      payload.itemCode || '',
-      payload.itemName || '',
-      payload.unitPrice || 0,
-      payload.quoteNo || '',
-      new Date() 
-    ];
+    var orderNo = payload.orderNo || '';
+    var timestamp = new Date();
+    var newRows = [];
+
+    payload.rows.forEach(function(r) {
+      if (!r.itemCode && !r.itemName) return; // 空行スキップ
+      newRows.push([
+        orderNo,
+        r.itemCode || '',
+        r.itemName || '',
+        Number(r.unitPrice) || 0,
+        r.quoteNo || '',
+        timestamp
+      ]);
+    });
+
+    if (newRows.length > 0) {
+      var lastRow = sheet.getLastRow();
+      sheet.getRange(lastRow + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
+    }
     
-    sheet.appendRow(rowData);
-    
-    return { success: true, message: '保存が完了しました' };
+    return { success: true, message: newRows.length + '行の保存が完了しました' };
   } catch (e) {
-    Logger.log('[API ERROR] apiSaveBomLink: ' + e.message);
+    Logger.log('[API ERROR] apiSaveBomLinkBulk: ' + e.message);
+    return { success: false, error: e.message };
+  }
+}
+
+/**
+ * 【API】CSVエクスポート用に全てのBOM紐付けデータを取得する
+ */
+function apiGetAllBomLinks() {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(APP_CONFIG.SHEET_TARGET);
+    
+    if (!sheet) return { success: true, data: [] }; // まだ未作成なら空
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow <= 1) return { success: true, data: [] };
+
+    var data = sheet.getDataRange().getValues();
+    // ヘッダーごとフロントに返却する
+    return { success: true, data: data };
+
+  } catch (e) {
     return { success: false, error: e.message };
   }
 }

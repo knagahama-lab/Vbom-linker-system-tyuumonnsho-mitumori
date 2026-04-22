@@ -1,51 +1,55 @@
 <script>
 // ==========================================
-// フロントエンド・ロジック (Vanilla JS + Fuse.js)
-// Standalone BOM Linker
+// フロントエンド・ロジック (Standalone BOM Linker - Pro)
 // ==========================================
 
 const State = {
   quoteData: [],
   fuseIndex: null,
-  formData: {
-    orderNo: '',
-    itemCode: '',
-    itemName: '',
-    unitPrice: '',
-    quoteNo: ''
-  }
+  activeSuggestRowIndex: null,
+  
+  // Header と Body(rows) の構造
+  orderNo: '',
+  rows: []
 };
 
 window.addEventListener('DOMContentLoaded', async () => {
-  renderData();
-  await fetchData();
+  // 初期で1行追加
+  addRow();
+  renderGrid();
+  updateMetrics();
   setupEventListeners();
+  await fetchData();
 });
 
+// ==========================================
+// 1. データフェッチ＆検索初期化
+// ==========================================
+
 async function fetchData() {
-  document.getElementById('loadingOverlay').classList.remove('hidden');
+  const overlay = document.getElementById('loadingOverlay');
+  overlay.classList.remove('hidden');
   
   try {
     const response = await new Promise((resolve, reject) => {
       google.script.run
         .withSuccessHandler(resolve)
         .withFailureHandler(reject)
-        .apiGetQuoteLinesForBom(); // APIを直接コール
+        .apiGetQuoteLinesForBom();
     });
 
     if (response && response.success) {
       State.quoteData = response.items;
-      document.getElementById('dataCount').innerText = State.quoteData.length;
       initFuse(State.quoteData);
+      showToast('見積マスタの同期が完了しました', 'ph-check-circle', 'text-green-600');
     } else {
       console.error("API Error: ", response.error);
       alert("データの取得に失敗しました:\n" + (response.error || "不明なエラー"));
     }
   } catch (error) {
-    console.error("Fetch Error: ", error);
-    alert("通信エラーが発生しました。リロードしてください。");
+    console.error("Fetch Error:", error);
   } finally {
-    document.getElementById('loadingOverlay').classList.add('hidden');
+    overlay.classList.add('hidden');
   }
 }
 
@@ -59,76 +63,126 @@ function initFuse(data) {
   State.fuseIndex = new Fuse(data, options);
 }
 
-function startEdit(fieldId) {
-  const wrapper = document.getElementById(fieldId + '_text').parentElement;
-  wrapper.classList.add('editing');
-  
-  const input = document.getElementById(fieldId + '_input');
-  input.value = State.formData[fieldId];
-  input.focus();
-  if (input.type === 'text') {
-      input.setSelectionRange(input.value.length, input.value.length);
-  }
-}
+// ==========================================
+// 2. グリッド操作（行の追加・削除・描画）
+// ==========================================
 
-function finishEdit(fieldId) {
-  const wrapper = document.getElementById(fieldId + '_text').parentElement;
-  const input = document.getElementById(fieldId + '_input');
-  const textSpan = document.getElementById(fieldId + '_text');
-  
-  State.formData[fieldId] = input.value.trim();
-  
-  let displayValue = State.formData[fieldId];
-  if (!displayValue) {
-      displayValue = fieldId === 'quoteNo' ? '（未紐付け）' : 'クリックして入力...';
-      textSpan.classList.add('text-gray-400', 'font-normal');
-      textSpan.classList.remove('text-gray-800', 'font-medium', 'font-bold');
-  } else {
-      if (fieldId === 'unitPrice') {
-          displayValue = Number(displayValue).toLocaleString() + ' 円';
-      }
-      textSpan.classList.remove('text-gray-400', 'font-normal');
-  }
-  
-  textSpan.innerText = displayValue;
-  wrapper.classList.remove('editing');
-  updateSaveButtonState();
-}
-
-function delayedFinishEditItemName() {
-  setTimeout(() => {
-    document.getElementById('suggestBox').classList.add('hidden');
-    finishEdit('itemName');
-  }, 200);
-}
-
-function handleEnter(fieldId, event) {
-  if (event.key === 'Enter') {
-      event.preventDefault();
-      document.getElementById(fieldId + '_input').blur();
-  }
-}
-
-function renderData() {
-  const fields = ['orderNo', 'itemCode', 'itemName', 'unitPrice', 'quoteNo'];
-  fields.forEach(f => {
-    document.getElementById(f + '_input').value = State.formData[f];
-    finishEdit(f); 
+function addRow() {
+  State.rows.push({
+    id: 'row_' + Date.now() + Math.floor(Math.random() * 1000),
+    itemCode: '',
+    itemName: '',
+    unitPrice: '',
+    quoteNo: ''
   });
-  updateSaveButtonState();
+  renderGrid();
 }
 
-function handleSearch() {
-  const input = document.getElementById('itemName_input').value.trim();
-  const suggestBox = document.getElementById('suggestBox');
-  const suggestList = document.getElementById('suggestList');
+function removeRow(index) {
+  if (State.rows.length <= 1) return; // 最後の1行は消せない
+  State.rows.splice(index, 1);
+  renderGrid();
+  updateMetrics();
+}
+
+function updateState() {
+  State.orderNo = document.getElementById('headerOrderNo').value;
   
-  if (input.length < 2 || !State.fuseIndex) {
+  State.rows.forEach((row, i) => {
+    row.itemCode = document.getElementById(`itemCode_${i}`).value;
+    row.itemName = document.getElementById(`itemName_${i}`).value;
+    row.unitPrice = document.getElementById(`unitPrice_${i}`).value;
+    row.quoteNo = document.getElementById(`quoteNo_${i}`).value;
+  });
+  
+  renderGrid();  // バッジなどの再描画
+  updateMetrics();
+}
+
+function updateMetrics() {
+  const totalItems = State.rows.length;
+  let linkedItems = 0;
+  let totalCost = 0;
+
+  State.rows.forEach(r => {
+    if (r.quoteNo && r.quoteNo.trim() !== '') linkedItems++;
+    if (r.unitPrice) totalCost += Number(r.unitPrice);
+  });
+
+  const rate = totalItems === 0 ? 0 : Math.round((linkedItems / totalItems) * 100);
+
+  document.getElementById('lblTotalItems').innerText = totalItems;
+  document.getElementById('lblMatchRate').innerText = rate;
+  document.getElementById('lblTotalCost').innerText = totalCost.toLocaleString();
+  
+  const btnSave = document.getElementById('btnBulkSave');
+  if (totalItems > 0 && State.orderNo.trim() !== '') {
+    btnSave.removeAttribute('disabled');
+  } else {
+    btnSave.setAttribute('disabled', 'true');
+  }
+}
+
+function renderGrid() {
+  const tbody = document.getElementById('gridBody');
+  tbody.innerHTML = '';
+
+  State.rows.forEach((row, i) => {
+    const isLinked = row.quoteNo && row.quoteNo.trim() !== '';
+    const badgeClass = isLinked ? 'badge-linked' : 'badge-unlinked';
+    const badgeIcon = isLinked ? 'ph-link' : 'ph-link-break';
+    const badgeText = isLinked ? 'Matched' : 'Missing';
+
+    const tr = document.createElement('tr');
+    tr.className = "hover:bg-gray-50/50 transition-colors group";
+    tr.innerHTML = `
+      <td class="text-center text-gray-400 text-xs">${i + 1}</td>
+      <td>
+        <input type="text" id="itemCode_${i}" value="${row.itemCode}" placeholder="品番入力" class="cell-input" onchange="updateState()" />
+      </td>
+      <td class="relative">
+        <input type="text" id="itemName_${i}" value="${row.itemName}" placeholder="品名(検索)" class="cell-input font-medium" 
+          oninput="handleRowSearch(${i})" onfocus="handleRowSearch(${i})" onblur="delayedHideSuggest()" autocomplete="off" />
+      </td>
+      <td>
+        <input type="number" id="unitPrice_${i}" value="${row.unitPrice}" placeholder="0" class="cell-input text-right font-mono" onchange="updateState()" />
+      </td>
+      <td>
+        <input type="text" id="quoteNo_${i}" value="${row.quoteNo}" placeholder="-" class="cell-input text-xs text-gray-500" onchange="updateState()" />
+      </td>
+      <td class="text-center">
+        <span class="badge badge-sm border ${badgeClass} text-[10px] gap-1 px-2 font-semibold">
+          <i class="ph ${badgeIcon}"></i> ${badgeText}
+        </span>
+      </td>
+      <td class="text-center">
+        <button onclick="removeRow(${i})" class="text-gray-300 hover:text-red-500 transition-colors p-1" title="削除">
+          <i class="ph ph-trash text-base"></i>
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+// ==========================================
+// 3. 行内インライン検索（サジェスト）処理
+// ==========================================
+
+function handleRowSearch(rowIndex) {
+  State.activeSuggestRowIndex = rowIndex;
+  const inputEl = document.getElementById(`itemName_${rowIndex}`);
+  const suggestBox = document.getElementById('globalSuggestBox');
+  const suggestList = document.getElementById('globalSuggestList');
+  
+  const query = inputEl.value.trim();
+  
+  if (query.length < 1 || !State.fuseIndex) {
     suggestBox.classList.add('hidden');
     return;
   }
   
-  const results = State.fuseIndex.search(input).slice(0, 5);
+  const results = State.fuseIndex.search(query).slice(0, 8); // 上位8件
   
   if (results.length === 0) {
     suggestBox.classList.add('hidden');
@@ -139,90 +193,170 @@ function handleSearch() {
   results.forEach(result => {
     const item = result.item;
     const li = document.createElement('li');
-    li.className = 'px-4 py-3 hover:bg-blue-50 cursor-pointer border-b border-gray-100 last:border-0 transition-colors';
+    li.className = 'px-4 py-2 hover:bg-blue-50 cursor-pointer border-b border-gray-100 last:border-0 transition-colors text-sm';
     li.innerHTML = `
-      <div class="font-semibold text-sm text-gray-800">${item.itemName}</div>
-      <div class="text-xs text-gray-500 mt-1 flex justify-between">
-        <span><i class="ph ph-file-text"></i> ${item.quoteNo || 'Noなし'}</span>
-        <span class="font-mono text-apple-blue font-medium">${Number(item.unitPrice).toLocaleString()} 円</span>
+      <div class="font-semibold text-gray-800">${item.itemName}</div>
+      <div class="text-xs text-gray-500 flex justify-between mt-1">
+        <span>${item.quoteNo || '-'}</span>
+        <span class="font-mono text-apple-blue">${Number(item.unitPrice).toLocaleString()} 円</span>
       </div>
     `;
     
-    li.onclick = () => {
-      State.formData.itemName = item.itemName;
-      State.formData.unitPrice = String(item.unitPrice);
-      State.formData.quoteNo = item.quoteNo;
-      renderData();
-      suggestBox.classList.add('hidden');
+    // サジェストを選択した瞬間、該当行の全セルを埋める
+    li.onmousedown = (e) => {
+      // blurイベントより先に捕まえるためonmousedownを使用
+      e.preventDefault();
+      applySuggestion(rowIndex, item);
     };
-    
     suggestList.appendChild(li);
   });
+  
+  // inputの直下にフローティングボックスを配置
+  const rect = inputEl.getBoundingClientRect();
+  suggestBox.style.top = (rect.bottom + window.scrollY + 2) + 'px';
+  suggestBox.style.left = (rect.left + window.scrollX) + 'px';
+  suggestBox.style.width = Math.max(300, rect.width) + 'px';
   
   suggestBox.classList.remove('hidden');
 }
 
+function applySuggestion(rowIndex, item) {
+  document.getElementById(`itemName_${rowIndex}`).value = item.itemName;
+  document.getElementById(`unitPrice_${rowIndex}`).value = item.unitPrice;
+  document.getElementById(`quoteNo_${rowIndex}`).value = item.quoteNo;
+  document.getElementById('globalSuggestBox').classList.add('hidden');
+  updateState(); // ステートへ反映＆再描画
+}
+
+function delayedHideSuggest() {
+  setTimeout(() => {
+    document.getElementById('globalSuggestBox').classList.add('hidden');
+  }, 150);
+}
+
+// ==========================================
+// 4. アクション（保存＆CSVエクスポート）
+// ==========================================
+
 function setupEventListeners() {
-  document.getElementById('btnReset').addEventListener('click', () => {
-    State.formData = { orderNo: '', itemCode: '', itemName: '', unitPrice: '', quoteNo: '' };
-    renderData();
-  });
-  
-  document.getElementById('btnReload').addEventListener('click', () => {
-    fetchData();
-  });
-  
-  document.getElementById('btnSave').addEventListener('click', saveBomLink);
+  document.getElementById('btnAddRow').addEventListener('click', addRow);
+  document.getElementById('btnReload').addEventListener('click', fetchData);
+  document.getElementById('btnBulkSave').addEventListener('click', saveBomBulk);
+  document.getElementById('btnExportCsv').addEventListener('click', exportCSV);
 }
 
-function updateSaveButtonState() {
-  const btn = document.getElementById('btnSave');
-  if (State.formData.itemCode && State.formData.itemName) {
-      btn.removeAttribute('disabled');
-  } else {
-      btn.setAttribute('disabled', 'true');
+async function saveBomBulk() {
+  updateState(); // 最新の入力値を確保
+  
+  const payload = {
+    orderNo: State.orderNo,
+    rows: State.rows.filter(r => r.itemName.trim() !== '' || r.itemCode.trim() !== '')
+  };
+
+  if (payload.rows.length === 0) {
+    alert("明細が入力されていません。");
+    return;
   }
-}
 
-async function saveBomLink() {
-  const btn = document.getElementById('btnSave');
-  btn.innerHTML = '<span class="loading loading-spinner loading-sm"></span> 保存中...';
-  btn.setAttribute('disabled', 'true');
+  const btnSave = document.getElementById('btnBulkSave');
+  btnSave.innerHTML = '<span class="loading loading-spinner loading-sm"></span> 保存中...';
+  btnSave.setAttribute('disabled', 'true');
   
   try {
     const response = await new Promise((resolve, reject) => {
       google.script.run
         .withSuccessHandler(resolve)
         .withFailureHandler(reject)
-        .apiSaveBomLink(State.formData); // APIを直接コール
+        .apiSaveBomLinkBulk(payload);
     });
 
     if (response && response.success) {
-      showSuccessMessage();
-      State.formData.itemCode = '';
-      State.formData.itemName = '';
-      State.formData.unitPrice = '';
-      State.formData.quoteNo = '';
-      renderData();
+      showToast(response.message, 'ph-check-circle', 'text-green-600');
+      // 保存完了後、UIをリセット
+      document.getElementById('headerOrderNo').value = '';
+      State.rows = [];
+      addRow(); // 空行1つ
+      updateState();
     } else {
       alert("保存に失敗しました:\n" + (response.error || "不明なエラー"));
     }
   } catch (error) {
     alert("通信エラーが発生しました。");
   } finally {
-    btn.innerHTML = '<i class="ph ph-floppy-disk text-lg"></i> 保存する';
-    updateSaveButtonState();
+    btnSave.innerHTML = '<i class="ph ph-floppy-disk"></i> 一括保存';
+    updateMetrics(); // disabled判定含め再更新
   }
 }
 
-function showSuccessMessage() {
-  const msg = document.getElementById('successMessage');
-  msg.classList.remove('hidden');
-  msg.classList.add('animate-bounce');
+// ==========================================
+// CSV エクスポート機能
+// ==========================================
+async function exportCSV() {
+  const btn = document.getElementById('btnExportCsv');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = '<span class="loading loading-spinner loading-sm"></span> 生成中...';
+  btn.setAttribute('disabled', 'true');
+
+  try {
+    const response = await new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)
+        .apiGetAllBomLinks();
+    });
+
+    if (response && response.success) {
+      const data = response.data;
+      if (!data || data.length === 0) {
+        showToast('まだエクスポートするデータがありません', 'ph-info', 'text-blue-500');
+        return;
+      }
+
+      // ボム付きUTF-8の生成（Excelでの文字化け対策）
+      const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+      const csvContent = data.map(e => e.map(cell => {
+          // ダブルクオートで囲む・エスケープ
+          let str = String(cell).replace(/"/g, '""');
+          return `"${str}"`;
+      }).join(",")).join("\r\n");
+
+      const blob = new Blob([bom, csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("download", `bom_links_${Date.now()}.csv`);
+      link.style.visibility = 'hidden';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      
+      showToast('CSVのダウンロードを開始しました', 'ph-download-simple', 'text-green-600');
+    } else {
+      throw new Error(response.error);
+    }
+  } catch (err) {
+    alert("CSV出力でエラーが発生しました。\n" + err);
+  } finally {
+    btn.innerHTML = originalText;
+    btn.removeAttribute('disabled');
+  }
+}
+
+// ==========================================
+// トースト通知
+// ==========================================
+function showToast(message, iconClass, colorClass) {
+  const toast = document.getElementById('toastAlert');
+  document.getElementById('toastIcon').className = `ph ${iconClass} text-xl ${colorClass}`;
+  document.getElementById('toastMessage').innerText = message;
+  
+  toast.classList.remove('hidden');
+  toast.classList.add('animate-bounce');
   
   setTimeout(() => {
-    msg.classList.add('hidden');
-    msg.classList.remove('animate-bounce');
-  }, 3000);
+    toast.classList.add('hidden');
+    toast.classList.remove('animate-bounce');
+  }, 3500);
 }
 </script>

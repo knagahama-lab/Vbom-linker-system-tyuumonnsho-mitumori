@@ -3,15 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>受注・見積紐付けシステム</title>
+  <title>BOM Component Linker - Pro</title>
   
-  <!-- Tailwind CSS & DaisyUI -->
   <link href="https://cdn.jsdelivr.net/npm/daisyui@4.10.1/dist/full.min.css" rel="stylesheet" type="text/css" />
   <script src="https://cdn.tailwindcss.com"></script>
-  
-  <!-- Fuse.js -->
   <script src="https://cdn.jsdelivr.net/npm/fuse.js@6.6.2"></script>
-  <!-- Phosphor Icons -->
   <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
   <script>
@@ -22,11 +18,7 @@
             sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"Segoe UI"', 'Roboto', 'Helvetica', 'Arial', 'sans-serif'],
           },
           colors: {
-            apple: {
-              bg: '#f5f5f7',
-              text: '#1d1d1f',
-              blue: '#0066cc',
-            }
+            apple: { bg: '#f5f5f7', text: '#1d1d1f', blue: '#0066cc', }
           }
         }
       }
@@ -35,165 +27,176 @@
 
   <style>
     body {
-      background: linear-gradient(135deg, #e0eafc 0%, #cfdef3 100%);
+      background-color: #f3f4f6;
       min-height: 100vh;
       color: #1d1d1f;
+      overflow-x: hidden;
     }
     
     .glass-card {
-      background: rgba(255, 255, 255, 0.65);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(255, 255, 255, 0.4);
-      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.05);
-    }
-
-    .glass-suggest {
-      background: rgba(255, 255, 255, 0.90);
+      background: rgba(255, 255, 255, 0.85);
       backdrop-filter: blur(20px);
-      border: 1px solid rgba(0, 0, 0, 0.05);
-      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.5);
+    }
+    
+    .table-container {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      overflow-x: auto;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
     }
 
-    .input:focus {
-      outline: none;
-      box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.3);
-      border-color: #0066cc;
-    }
-
-    /* インライン編集用コンポーネントスタイル */
-    .inline-edit-wrapper {
-      position: relative;
-      display: inline-block;
+    /* テーブルのセル直編集用インラインスタイル */
+    .cell-input {
       width: 100%;
-      cursor: pointer;
+      background: transparent;
+      border: 1px solid transparent;
+      padding: 6px 8px;
       border-radius: 6px;
-      transition: background-color 0.2s;
-      padding: 4px 8px;
+      outline: none;
+      transition: all 0.2s;
     }
-    .inline-edit-wrapper:hover {
-      background-color: rgba(0,0,0,0.04);
+    .cell-input:hover {
+      background: #f9fafb;
+      border-color: #e5e7eb;
     }
-    .inline-edit-wrapper.editing {
-      background-color: transparent;
-      padding: 0;
-    }
-    .inline-edit-text {
-      display: block;
-      min-height: 24px;
-      word-break: break-all;
-    }
-    .inline-edit-input {
-      display: none;
-      width: 100%;
-    }
-    .inline-edit-wrapper.editing .inline-edit-text {
-      display: none;
-    }
-    .inline-edit-wrapper.editing .inline-edit-input {
-      display: block;
+    .cell-input:focus {
+      background: #ffffff;
+      border-color: #0066cc;
+      box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.1);
     }
 
-    ::-webkit-scrollbar {
-      width: 6px;
+    /* サジェスト用コンテナ */
+    .suggest-container {
+      position: absolute;
+      z-index: 100;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      border: 1px solid #e5e7eb;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+      border-radius: 12px;
+      max-height: 250px;
+      overflow-y: auto;
+      width: 350px;
     }
-    ::-webkit-scrollbar-thumb {
-      background-color: rgba(0,0,0,0.2);
-      border-radius: 4px;
-    }
+
+    /* ステータスバッジ */
+    .badge-linked { background-color: #ecfdf5; color: #059669; border-color: #10b981; }
+    .badge-unlinked { background-color: #fff1f2; color: #e11d48; border-color: #f43f5e; }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background-color: rgba(0,0,0,0.15); border-radius: 4px; }
   </style>
 </head>
-<body class="flex items-center justify-center p-4">
+<body class="p-4 md:p-8">
 
-  <div class="glass-card w-full max-w-3xl p-8 rounded-3xl relative">
+  <!-- ローディング & トースト -->
+  <div id="loadingOverlay" class="fixed inset-0 z-50 bg-white/60 backdrop-blur-sm flex flex-col items-center justify-center hidden">
+    <span class="loading loading-spinner loading-lg text-apple-blue mb-4"></span>
+    <p class="text-sm font-semibold text-gray-600" id="loadingText">処理中...</p>
+  </div>
+
+  <div class="toast toast-bottom toast-center z-50">
+    <div id="toastAlert" class="alert hidden shadow-lg mb-4">
+      <span id="toastIcon"></span>
+      <span id="toastMessage" class="font-semibold text-sm"></span>
+    </div>
+  </div>
+
+  <!-- トップナビゲーション -->
+  <div class="flex justify-between items-center mb-6 max-w-6xl mx-auto">
+    <div>
+      <h1 class="text-2xl font-bold flex items-center gap-2">
+        <i class="ph ph-tree-structure text-apple-blue"></i>
+        BOM部品構成ジェネレータ
+      </h1>
+      <p class="text-sm text-gray-500 mt-1">注文書と過去見積書のシームレスな紐付け・一括管理</p>
+    </div>
+    <div class="flex gap-2">
+      <button id="btnReload" class="btn btn-sm btn-ghost gap-1 shadow-sm bg-white">
+        <i class="ph ph-arrows-clockwise"></i> マスタ更新
+      </button>
+      <button id="btnExportCsv" class="btn btn-sm bg-white border-gray-200 shadow-sm gap-1 hover:bg-gray-50">
+        <i class="ph ph-download-simple text-gray-600"></i> CSVエクスポート
+      </button>
+      <button id="btnBulkSave" class="btn btn-sm bg-apple-blue text-white shadow-md border-none gap-1 hover:bg-blue-700 disabled:opacity-50">
+        <i class="ph ph-floppy-disk"></i> 一括保存
+      </button>
+    </div>
+  </div>
+
+  <!-- メインレイアウト -->
+  <div class="max-w-6xl mx-auto space-y-6">
     
-    <!-- ローディング -->
-    <div id="loadingOverlay" class="absolute inset-0 z-50 bg-white/50 backdrop-blur-sm rounded-3xl flex flex-col items-center justify-center">
-      <span class="loading loading-spinner loading-lg text-apple-blue mb-4"></span>
-      <p class="text-sm font-semibold text-gray-600">見積書データベースを連携中...</p>
-    </div>
-
-    <div id="successMessage" class="hidden absolute top-4 right-4 bg-green-50 text-green-700 px-4 py-2 rounded-xl shadow-lg flex items-center gap-2 border border-green-200 z-50">
-      <i class="ph ph-check-circle text-lg"></i>
-      <span class="text-sm font-semibold">紐付けを保存しました</span>
-    </div>
-
-    <!-- ヘッダー -->
-    <div class="mb-8 text-center relative">
-      <h1 class="text-2xl font-bold tracking-tight mb-2">BOM (受注・見積) 紐付けシステム</h1>
-      <p class="text-sm text-gray-500">テキストをクリックして変更（インライン編集）。品名を入力すると候補がサジェストされます。</p>
+    <!-- 第1層: 案件サマリー & オーダーヘッダー -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       
-      <div class="absolute right-0 top-0 text-xs text-gray-400 flex flex-col items-end">
-        <span>見積データ: <span id="dataCount" class="font-semibold text-apple-blue">0</span>件</span>
-        <button id="btnReload" class="mt-1 flex items-center gap-1 hover:text-apple-blue transition-colors">
-          <i class="ph ph-arrows-clockwise"></i> 再読込
-        </button>
+      <!-- オーダー入力 -->
+      <div class="md:col-span-1 glass-card p-5 rounded-2xl">
+        <h2 class="text-xs font-bold text-gray-400 tracking-wider mb-4 uppercase">Header (注文親)</h2>
+        <div class="form-control mb-3">
+          <label class="label py-1"><span class="label-text font-semibold text-xs text-gray-600">注文書番号</span></label>
+          <input type="text" id="headerOrderNo" oninput="updateState()" placeholder="例: ORD-20260422" class="input input-bordered input-sm w-full bg-white/70" />
+        </div>
+      </div>
+
+      <!-- リアルタイムKPIパネル -->
+      <div class="md:col-span-2 glass-card p-5 rounded-2xl flex items-center justify-around">
+        <div class="text-center">
+          <p class="text-xs text-gray-500 font-medium mb-1">構成部品数</p>
+          <p class="text-2xl font-bold text-gray-800"><span id="lblTotalItems">0</span><span class="text-sm font-normal text-gray-400 ml-1">点</span></p>
+        </div>
+        <div class="w-px h-10 bg-gray-200"></div>
+        <div class="text-center">
+          <p class="text-xs text-gray-500 font-medium mb-1">紐付け完了率</p>
+          <p class="text-2xl font-bold text-apple-blue"><span id="lblMatchRate">0</span><span class="text-sm font-normal ml-1">%</span></p>
+        </div>
+        <div class="w-px h-10 bg-gray-200"></div>
+        <div class="text-center">
+          <p class="text-xs text-gray-500 font-medium mb-1">BOM 原価合計</p>
+          <p class="text-2xl font-bold text-gray-800"><span id="lblTotalCost" class="font-mono">0</span><span class="text-sm font-normal text-gray-400 ml-1">円</span></p>
+        </div>
       </div>
     </div>
 
-    <!-- コンテンツ -->
-    <div class="space-y-6">
-      
-      <!-- 注文情報 -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 bg-white/40 p-4 rounded-2xl border border-white/50">
-        <div class="w-full">
-          <span class="text-xs font-semibold text-gray-500 ml-2 mb-1 block">注文書番号</span>
-          <div class="inline-edit-wrapper" onclick="startEdit('orderNo')">
-            <span class="inline-edit-text text-sm font-medium" id="orderNo_text">クリックして入力...</span>
-            <input type="text" id="orderNo_input" class="inline-edit-input input input-sm bg-white border-apple-blue text-sm shadow-sm" onblur="finishEdit('orderNo')" onkeydown="handleEnter('orderNo', event)" placeholder="例: ORD-20260422" />
-          </div>
-        </div>
-        <div class="w-full">
-          <span class="text-xs font-semibold text-gray-500 ml-2 mb-1 block">品目コード</span>
-          <div class="inline-edit-wrapper" onclick="startEdit('itemCode')">
-            <span class="inline-edit-text text-sm font-medium" id="itemCode_text">クリックして入力...</span>
-            <input type="text" id="itemCode_input" class="inline-edit-input input input-sm bg-white border-apple-blue text-sm shadow-sm" onblur="finishEdit('itemCode')" onkeydown="handleEnter('itemCode', event)" placeholder="例: PT-1001" />
-          </div>
-        </div>
-      </div>
-
-      <!-- 品名 -->
-      <div class="w-full relative z-40">
-        <span class="text-xs font-semibold text-gray-500 ml-2 mb-1 block">品名（検索キー）</span>
-        <div class="inline-edit-wrapper" onclick="startEdit('itemName')" style="background-color: white; border: 1px solid #e5e7eb; padding: 12px; border-radius: 12px; transition: all 0.2s;">
-          <span class="inline-edit-text text-base font-semibold text-gray-800" id="itemName_text">クリックして品名を入力...</span>
-          <input type="text" id="itemName_input" class="inline-edit-input input text-base shadow-sm border border-apple-blue rounded-xl" oninput="handleSearch()" onblur="delayedFinishEditItemName()" onkeydown="handleEnter('itemName', event)" placeholder="見積品名を検索..." autocomplete="off" />
-        </div>
-
-        <div id="suggestBox" class="hidden absolute top-full mt-2 w-full glass-suggest rounded-2xl overflow-hidden max-h-64 overflow-y-auto" style="z-index: 100;">
-          <ul id="suggestList" class="py-2"></ul>
-        </div>
-      </div>
-
-      <!-- 単価・見積番号 -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 bg-blue-50/50 p-4 rounded-2xl border border-blue-100">
-        <div class="w-full">
-          <span class="text-xs font-semibold text-blue-600 ml-2 mb-1 block">単価 (円)</span>
-          <div class="inline-edit-wrapper" onclick="startEdit('unitPrice')">
-            <span class="inline-edit-text text-sm font-bold text-gray-800" id="unitPrice_text">0</span>
-            <input type="number" id="unitPrice_input" class="inline-edit-input input input-sm bg-white border-apple-blue text-sm shadow-sm" onblur="finishEdit('unitPrice')" onkeydown="handleEnter('unitPrice', event)" placeholder="0" />
-          </div>
-        </div>
-        <div class="w-full">
-          <span class="text-xs font-semibold text-blue-600 ml-2 mb-1 flex items-center gap-1">
-            <i class="ph ph-link"></i> 紐付け済見積No.
-          </span>
-          <div class="inline-edit-wrapper" onclick="startEdit('quoteNo')">
-            <span class="inline-edit-text text-sm font-medium text-gray-500" id="quoteNo_text">（未紐付け）</span>
-            <input type="text" id="quoteNo_input" class="inline-edit-input input input-sm bg-white border-apple-blue text-sm shadow-sm" onblur="finishEdit('quoteNo')" onkeydown="handleEnter('quoteNo', event)" placeholder="見積No直接入力も可" />
-          </div>
-        </div>
-      </div>
-
-      <!-- ボタン -->
-      <div class="mt-10 flex justify-end gap-3 pt-4">
-        <button id="btnReset" class="btn btn-ghost text-gray-500 hover:bg-gray-200/50 font-medium rounded-xl">クリア</button>
-        <button id="btnSave" class="btn bg-apple-blue hover:bg-blue-700 text-white border-0 shadow-lg shadow-blue-500/30 font-medium rounded-xl px-10 transition-transform active:scale-95 disabled:opacity-50">
-          <i class="ph ph-floppy-disk text-lg"></i> 保存する
+    <!-- 第2層: データグリッド (複数明細行) -->
+    <div class="glass-card p-6 rounded-2xl">
+      <div class="flex justify-between items-end mb-4">
+        <h2 class="text-sm font-bold text-gray-600 flex items-center gap-2">
+          <i class="ph ph-list-dashes"></i> Component Details (子部品)
+        </h2>
+        <button id="btnAddRow" class="btn btn-sm btn-ghost bg-blue-50 text-blue-600 hover:bg-blue-100 gap-1 rounded-lg border-blue-200">
+          <i class="ph ph-plus-circle"></i> 明細行を追加
         </button>
       </div>
 
+      <div class="table-container pb-16">
+        <table class="table table-sm w-full">
+          <thead>
+            <tr class="bg-gray-50 text-gray-500 text-xs border-b border-gray-200">
+              <th class="w-12 text-center">#</th>
+              <th class="w-2/12">品目コード</th>
+              <th class="w-4/12">品名 (検索キー)</th>
+              <th class="w-2/12 text-right">単価(円)</th>
+              <th class="w-2/12">見積No (紐付)</th>
+              <th class="w-24 text-center">ステータス</th>
+              <th class="w-12 text-center">操作</th>
+            </tr>
+          </thead>
+          <tbody id="gridBody">
+            <!-- JavaScriptで動的生成 -->
+          </tbody>
+        </table>
+      </div>
     </div>
+  </div>
+
+  <!-- フローティングサジェストの実体 (DOM内で1つだけ作って移動させるアプローチ) -->
+  <div id="globalSuggestBox" class="suggest-container hidden">
+    <ul id="globalSuggestList" class="py-1"></ul>
   </div>
 
   <?!= include('index_js') ?>
