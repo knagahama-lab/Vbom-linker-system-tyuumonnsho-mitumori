@@ -1,0 +1,228 @@
+<script>
+// ==========================================
+// フロントエンド・ロジック (Vanilla JS + Fuse.js)
+// Standalone BOM Linker
+// ==========================================
+
+const State = {
+  quoteData: [],
+  fuseIndex: null,
+  formData: {
+    orderNo: '',
+    itemCode: '',
+    itemName: '',
+    unitPrice: '',
+    quoteNo: ''
+  }
+};
+
+window.addEventListener('DOMContentLoaded', async () => {
+  renderData();
+  await fetchData();
+  setupEventListeners();
+});
+
+async function fetchData() {
+  document.getElementById('loadingOverlay').classList.remove('hidden');
+  
+  try {
+    const response = await new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)
+        .apiGetQuoteLinesForBom(); // APIを直接コール
+    });
+
+    if (response && response.success) {
+      State.quoteData = response.items;
+      document.getElementById('dataCount').innerText = State.quoteData.length;
+      initFuse(State.quoteData);
+    } else {
+      console.error("API Error: ", response.error);
+      alert("データの取得に失敗しました:\n" + (response.error || "不明なエラー"));
+    }
+  } catch (error) {
+    console.error("Fetch Error: ", error);
+    alert("通信エラーが発生しました。リロードしてください。");
+  } finally {
+    document.getElementById('loadingOverlay').classList.add('hidden');
+  }
+}
+
+function initFuse(data) {
+  const options = {
+    keys: ['itemName', 'spec', 'quoteNo'],
+    threshold: 0.3,
+    minMatchCharLength: 2,
+    ignoreLocation: true
+  };
+  State.fuseIndex = new Fuse(data, options);
+}
+
+function startEdit(fieldId) {
+  const wrapper = document.getElementById(fieldId + '_text').parentElement;
+  wrapper.classList.add('editing');
+  
+  const input = document.getElementById(fieldId + '_input');
+  input.value = State.formData[fieldId];
+  input.focus();
+  if (input.type === 'text') {
+      input.setSelectionRange(input.value.length, input.value.length);
+  }
+}
+
+function finishEdit(fieldId) {
+  const wrapper = document.getElementById(fieldId + '_text').parentElement;
+  const input = document.getElementById(fieldId + '_input');
+  const textSpan = document.getElementById(fieldId + '_text');
+  
+  State.formData[fieldId] = input.value.trim();
+  
+  let displayValue = State.formData[fieldId];
+  if (!displayValue) {
+      displayValue = fieldId === 'quoteNo' ? '（未紐付け）' : 'クリックして入力...';
+      textSpan.classList.add('text-gray-400', 'font-normal');
+      textSpan.classList.remove('text-gray-800', 'font-medium', 'font-bold');
+  } else {
+      if (fieldId === 'unitPrice') {
+          displayValue = Number(displayValue).toLocaleString() + ' 円';
+      }
+      textSpan.classList.remove('text-gray-400', 'font-normal');
+  }
+  
+  textSpan.innerText = displayValue;
+  wrapper.classList.remove('editing');
+  updateSaveButtonState();
+}
+
+function delayedFinishEditItemName() {
+  setTimeout(() => {
+    document.getElementById('suggestBox').classList.add('hidden');
+    finishEdit('itemName');
+  }, 200);
+}
+
+function handleEnter(fieldId, event) {
+  if (event.key === 'Enter') {
+      event.preventDefault();
+      document.getElementById(fieldId + '_input').blur();
+  }
+}
+
+function renderData() {
+  const fields = ['orderNo', 'itemCode', 'itemName', 'unitPrice', 'quoteNo'];
+  fields.forEach(f => {
+    document.getElementById(f + '_input').value = State.formData[f];
+    finishEdit(f); 
+  });
+  updateSaveButtonState();
+}
+
+function handleSearch() {
+  const input = document.getElementById('itemName_input').value.trim();
+  const suggestBox = document.getElementById('suggestBox');
+  const suggestList = document.getElementById('suggestList');
+  
+  if (input.length < 2 || !State.fuseIndex) {
+    suggestBox.classList.add('hidden');
+    return;
+  }
+  
+  const results = State.fuseIndex.search(input).slice(0, 5);
+  
+  if (results.length === 0) {
+    suggestBox.classList.add('hidden');
+    return;
+  }
+  
+  suggestList.innerHTML = '';
+  results.forEach(result => {
+    const item = result.item;
+    const li = document.createElement('li');
+    li.className = 'px-4 py-3 hover:bg-blue-50 cursor-pointer border-b border-gray-100 last:border-0 transition-colors';
+    li.innerHTML = `
+      <div class="font-semibold text-sm text-gray-800">${item.itemName}</div>
+      <div class="text-xs text-gray-500 mt-1 flex justify-between">
+        <span><i class="ph ph-file-text"></i> ${item.quoteNo || 'Noなし'}</span>
+        <span class="font-mono text-apple-blue font-medium">${Number(item.unitPrice).toLocaleString()} 円</span>
+      </div>
+    `;
+    
+    li.onclick = () => {
+      State.formData.itemName = item.itemName;
+      State.formData.unitPrice = String(item.unitPrice);
+      State.formData.quoteNo = item.quoteNo;
+      renderData();
+      suggestBox.classList.add('hidden');
+    };
+    
+    suggestList.appendChild(li);
+  });
+  
+  suggestBox.classList.remove('hidden');
+}
+
+function setupEventListeners() {
+  document.getElementById('btnReset').addEventListener('click', () => {
+    State.formData = { orderNo: '', itemCode: '', itemName: '', unitPrice: '', quoteNo: '' };
+    renderData();
+  });
+  
+  document.getElementById('btnReload').addEventListener('click', () => {
+    fetchData();
+  });
+  
+  document.getElementById('btnSave').addEventListener('click', saveBomLink);
+}
+
+function updateSaveButtonState() {
+  const btn = document.getElementById('btnSave');
+  if (State.formData.itemCode && State.formData.itemName) {
+      btn.removeAttribute('disabled');
+  } else {
+      btn.setAttribute('disabled', 'true');
+  }
+}
+
+async function saveBomLink() {
+  const btn = document.getElementById('btnSave');
+  btn.innerHTML = '<span class="loading loading-spinner loading-sm"></span> 保存中...';
+  btn.setAttribute('disabled', 'true');
+  
+  try {
+    const response = await new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)
+        .apiSaveBomLink(State.formData); // APIを直接コール
+    });
+
+    if (response && response.success) {
+      showSuccessMessage();
+      State.formData.itemCode = '';
+      State.formData.itemName = '';
+      State.formData.unitPrice = '';
+      State.formData.quoteNo = '';
+      renderData();
+    } else {
+      alert("保存に失敗しました:\n" + (response.error || "不明なエラー"));
+    }
+  } catch (error) {
+    alert("通信エラーが発生しました。");
+  } finally {
+    btn.innerHTML = '<i class="ph ph-floppy-disk text-lg"></i> 保存する';
+    updateSaveButtonState();
+  }
+}
+
+function showSuccessMessage() {
+  const msg = document.getElementById('successMessage');
+  msg.classList.remove('hidden');
+  msg.classList.add('animate-bounce');
+  
+  setTimeout(() => {
+    msg.classList.add('hidden');
+    msg.classList.remove('animate-bounce');
+  }, 3000);
+}
+</script>
